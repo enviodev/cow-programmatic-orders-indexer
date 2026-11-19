@@ -67,7 +67,8 @@ type Transaction {
 }
 
 type ConditionalOrderGenerator {
-  id: ID! # blockNumber + "_" + logIndex (chainId auto-scoped; upstream: ponder event.id)
+  id: ID! # blockNumber + "_" + logIndex (chainId auto-scoped)
+  eventId: String! @index # upstream's key: ponder event.id (checkpoint string), see helpers/eventId.ts
   owner: String! @index # indexed address from event
   resolvedOwner: String @index # mapped EOA at insert time; falls back to owner if no mapping exists yet
   ownerAddressType: AddressType # null = direct EOA or Aave adapter not yet discovered

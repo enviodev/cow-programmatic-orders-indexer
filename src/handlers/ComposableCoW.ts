@@ -32,6 +32,7 @@ import {
 import { ZERO_TOTALS } from "../helpers/executedAmounts.js";
 import { circlesImmutables } from "../effects/rpc.js";
 import { log } from "../helpers/logger.js";
+import { ponderEventId } from "../helpers/eventId.js";
 
 // ─── Shared helper — generator insert logic ─────────────────────────────────
 
@@ -137,6 +138,13 @@ async function insertGenerator(
   if (!existing) {
     context.ConditionalOrderGenerator.set({
       id: generatorId,
+      eventId: ponderEventId({
+        blockTimestamp: event.block.timestamp,
+        chainId,
+        blockNumber: event.block.number,
+        transactionIndex: event.transaction.transactionIndex,
+        logIndex: event.logIndex,
+      }),
       owner: ownerAddress,
       resolvedOwner,
       ownerAddressType,

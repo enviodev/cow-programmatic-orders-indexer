@@ -200,3 +200,4 @@ chains:
 field_selection:
   transaction_fields:
     - hash
+    - transactionIndex # ponder event.id (ConditionalOrderGenerator.eventId)

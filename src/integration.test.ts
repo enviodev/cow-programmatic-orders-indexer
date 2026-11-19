@@ -35,6 +35,16 @@ describe("ConditionalOrderGenerator creation", () => {
     expect(twap!.hash).toMatch(/^0x[a-f0-9]{64}$/);
   }, 60_000);
 
+  it("should key the generator by upstream's ponder eventId", async () => {
+    const indexer = createTestIndexer();
+    await indexer.process({ chains: { 1: { startBlock: 26445151, endBlock: 26445151 } } });
+
+    const generators = await indexer.ConditionalOrderGenerator.getAll();
+    const twap = generators.find((g) => g.txHash === "0x0b98d4069a6218a00dcb18dcc54f7bfa5d740b9643fcd0f66fbe91cb13820ee7");
+    // Value served by programmatic-orders.cow.fi for this generator.
+    expect(twap?.eventId).toBe("179504342300000000000000010000000026445151000000000000020850000000000000989");
+  }, 60_000);
+
   it("should decode TWAP params and precompute part orders from a real event", async () => {
     const indexer = createTestIndexer();
 
