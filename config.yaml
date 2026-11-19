@@ -1,6 +1,9 @@
 # yaml-language-server: $schema=./node_modules/envio/evm.schema.json
 name: cow-programmatic-orders
 disable_default_cross_chain: true # recommended; default in HyperIndex v4
+# Ponder-compatible list fields (programmaticOrders, partOrders, ownerMappings)
+# served beside the generated ones, so upstream's API clients work unchanged.
+resolvers: src/resolvers
 description: CoW Protocol Programmatic Orders Indexer — Composable CoW generators, discrete-order lifecycle, COWShed ownership, and Aave flash-loan orders
 # Addresses and start blocks mirror src/chains/*.ts (which mirror the upstream
 # ponder indexer's chain registry). All 11 defined chains are active (upstream e3f3d63).

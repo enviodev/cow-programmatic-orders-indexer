@@ -3,7 +3,7 @@
 Envio HyperIndex port of the [CoW programmatic orders ponder indexer](../cow-programmatic-orders-api)
 (now maintained as [cowprotocol/cow-programmatic-orders-api](https://github.com/cowprotocol/cow-programmatic-orders-api)),
 kept 1:1 with upstream's indexing behaviour. Mapped through upstream commit
-`b81c994` (behavioral content through `d9d313e`) on envio 3.17.1. Indexes Composable CoW conditional-order
+`b81c994` (behavioral content through `d9d313e`), on envio `3.14.1-resolvers.2` for the [ponder-compatible API](#ponder-compatible-api) (main is on 3.17.1). Indexes Composable CoW conditional-order
 generators, the discrete-order lifecycle (UID precompute → candidate → orderbook-confirmed),
 COWShed proxy ownership, and Aave V3 flash-loan orders on **all 11 supported chains**
 (mainnet, gnosis, arbitrum, avalanche, base, bnb, ink, linea, plasma, polygon, sepolia —
@@ -35,6 +35,39 @@ TUI_OFF=true pnpm dev # start indexing (GraphQL at http://localhost:8080, passwo
 pnpm tsc --noEmit     # type-check
 pnpm test             # unit + integration tests (integration needs network)
 ```
+
+## Ponder-compatible API
+
+Upstream's clients don't need to change. cow-sdk's `ProgrammaticOrderApi`, which
+CoW Swap uses, works against this indexer's GraphQL endpoint unchanged:
+
+```ts
+new ProgrammaticOrderApi({ apiUrl: "https://<this indexer>/v1/graphql" })
+```
+
+Three [custom resolvers](src/resolvers) serve ponder's list fields beside envio's
+generated ones, with ponder's names and argument shapes:
+
+- `programmaticOrders`: upstream's `programmatic_order` view. Generators with
+  `creationDate` and `partOrdersCount`.
+- `partOrders`: upstream's `part_order` view. Discrete orders plus unconfirmed
+  candidates, with lowercase statuses and `sortKey`.
+- `ownerMappings`: upstream's `owner_mapping` table.
+
+Each takes `where` (`<name>Filter`, ponder's `_in`, `_gt`, `_starts_with`, …,
+`AND`/`OR`), `orderBy`, `orderDirection`, `limit` (default 50, max 1000) and
+`offset`, and returns `{ items, totalCount, pageInfo }`. Generators carry
+upstream's `eventId` (ponder's event id), so IDs match across both APIs.
+
+Not mirrored: `before`/`after` cursors, ponder's other tables, relation fields
+inside items, `/sql`, and the REST routes (`/api/*`, `/readyz`). A `validTo`
+past 2^31 (13 Sepolia candidates with uint32 max) reads as null, because ponder's
+`Int` can't hold it.
+
+Resolvers need envio's resolvers build (`envio@3.14.1-resolvers.2`, as
+used for GMX). `envio dev` starts them alongside the indexer and registers them
+with Hasura as actions; set `ENVIO_RESOLVERS_PORT` if 9900 is taken. In
+production they run as a separate process, `envio resolvers`.
 
 ## Environment (.env)
 
