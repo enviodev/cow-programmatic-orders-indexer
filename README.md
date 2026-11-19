@@ -3,7 +3,8 @@
 Envio HyperIndex port of the [CoW programmatic orders ponder indexer](../cow-programmatic-orders-api)
 (now maintained as [cowprotocol/cow-programmatic-orders-api](https://github.com/cowprotocol/cow-programmatic-orders-api)),
 kept 1:1 with upstream's indexing behaviour. Mapped through upstream commit
-`b81c994` (behavioral content through `d9d313e`), on envio `3.14.1-resolvers.2` for the [ponder-compatible API](#ponder-compatible-api) (main is on 3.17.1). Indexes Composable CoW conditional-order
+`b81c994` (behavioral content through `d9d313e`), on envio `3.14.1-resolvers.2`, envio's resolvers build, for the [ponder-compatible API](#ponder-compatible-api)
+(move to a newer resolvers build when one ships). Indexes Composable CoW conditional-order
 generators, the discrete-order lifecycle (UID precompute → candidate → orderbook-confirmed),
 COWShed proxy ownership, and Aave V3 flash-loan orders on **all 11 supported chains**
 (mainnet, gnosis, arbitrum, avalanche, base, bnb, ink, linea, plasma, polygon, sepolia —
