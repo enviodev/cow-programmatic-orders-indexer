@@ -496,8 +496,13 @@ export const getBlockTimestamp = createEffect(
     } catch {
       // fall through to RPC
     }
+    // A miss is never cached: a header is permanent, so a cached null would
+    // turn one HyperSync blip into a wrong timestamp for good.
     const client = getClient(context.chain.id);
-    if (!client) return null;
+    if (!client) {
+      context.cache = false;
+      return null;
+    }
     try {
       const block = await withTimeout(
         client.getBlock({ blockNumber: BigInt(input.blockNumber) }),
@@ -506,6 +511,7 @@ export const getBlockTimestamp = createEffect(
       );
       return Number(block.timestamp);
     } catch {
+      context.cache = false;
       return null;
     }
   },

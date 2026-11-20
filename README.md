@@ -81,8 +81,8 @@ production they run as a separate process, `envio resolvers`.
   - Per-firing caps: `MAX_GENERATORS_PER_BLOCK_<chainId>`, `MAX_DISCRETE_ORDERS_PER_BLOCK_<chainId>`,
     `MAX_OWNERS_BACKFILL_PER_BLOCK_<chainId>`, `MAX_FLASH_LOAN_ORDERS_PER_BLOCK_<chainId>`,
     `MAX_PRECOMPUTES_PER_BLOCK_<chainId>`, `MAX_SCAN_RETRIES_PER_BLOCK_<chainId>`.
-  - Orderbook: `ORDERBOOK_CONCURRENCY`; `ORDERBOOK_REQUESTS_PER_MINUTE` (default 80
-    for `by_uids`, half that for `account`); `ORDERBOOK_API_URL_TEMPLATE`, e.g.
+  - Orderbook: `ORDERBOOK_CONCURRENCY`; `ORDERBOOK_REQUESTS_PER_MINUTE` (default 90,
+    shared by every endpoint); `ORDERBOOK_API_URL_TEMPLATE`, e.g.
     `http://{network}-api-prod.services.svc.cluster.local` (`{network}` is the chain's API
     path with dashes, default `https://api.cow.fi/<path>`).
   - Pollers: `POLLER_FLOOR_FROM_HEAD=0` (fire through all history; default anchors
@@ -91,14 +91,46 @@ production they run as a separate process, `envio resolvers`.
 
 ## CoW Orderbook API budget
 
-api.cow.fi enforces ~100 requests/minute per IP per read endpoint (documented),
-and answers bursts with 429 and a 30s Retry-After. One request pacer per endpoint,
-shared by all chains, keeps under it: `by_uids` 80 requests/min (100 UIDs each),
-`account` 40/min, plus a concurrency semaphore. During a 429 penalty the pacer
-refuses requests instead of sleeping, and so does any request that would wait more
-than 4s for a slot: block handlers await these calls, and envio commits no chain's
-batch until they return. Refused UIDs are retried on a later block. For elevated
-limits CoW suggests contacting bd@cow.fi.
+api.cow.fi documents ~100 requests/minute per IP per read endpoint and answers
+bursts with 429 and a 30s Retry-After. Measured, the limit is shared across
+endpoints: full 100-UID `by_uids` requests every 1s pass, every 600ms fail while
+other traffic runs, and the old split (80 `by_uids` + 40 `account` per minute)
+drew steady 429s. So one request pacer, shared by every endpoint and chain, sends
+at most 90 requests/min, plus a concurrency semaphore. A request that would wait
+more than 4s for a slot is refused instead of queued: block handlers await these
+calls, and envio commits no chain's batch until they return. Refused UIDs are
+retried on a later block. For elevated limits CoW suggests contacting bd@cow.fi.
+
+The Retry-After is advisory: right after a 429, a request under the rate
+succeeds, and honouring 30s froze the lane for most of each minute. A 429 holds
+the lane for at most 5s and slows it by a quarter (at most 4x); each quiet 10s
+after a minute without one speeds it back up by 5%. The pacer so settles just
+under whatever limit the API enforces, also when a hosted deployment shares its
+IP with other callers. `ob:paced` logs the current rate.
+
+Backlog work books only the front half of the lane (2s of its 4s wait):
+precompute, stale-candidate checks, owner drains and their reconciles. Live work
+(open-order tracking, confirming parts inside their window) can always book the
+rest, so a deep backlog after a deploy never starves live status updates.
+
+Envio memoizes every effect result in memory, `cache: false` ones included, and
+frees them only under memory pressure (100k objects). A repeated lookup would
+replay its first answer, so the status effects take a 5-second freshness bucket
+in their input, and the cached effects throw on an incomplete answer (a thrown
+call is neither cached nor memoized) instead of returning it.
+
+## Faster redeploys: save the effect cache
+
+A fresh deployment looks up every historical TWAP part on the orderbook, about
+2M UIDs across all chains, which takes hours at the API limit. Answers that can
+no longer change are kept in envio's effect cache: precompute chunks whose parts
+are all settled, expired or never posted (`precomputeChunkStatuses`), owner
+history pages, block timestamps and settlement scans.
+
+On Envio Cloud, once a deployment has caught up, use **Save Cache** on it and
+select that cache under **Settings → Cache**. The next deployment starts with
+those answers and only asks the orderbook about parts still in play. Locally,
+`Sync Cache` in the development console writes the same data to `.envio/cache`.
 
 ## Deviations from upstream (by necessity)
 
@@ -133,8 +165,19 @@ limits CoW suggests contacting bd@cow.fi.
     preload pass.
   - FlashLoanOrderBackfiller drains the historical backlog one 500-order slice per
     firing instead of all at once.
-  - PrecomputeBackfiller fetches statuses for all of a firing's generators in one
-    batched lookup (≤500 UIDs).
+  - PrecomputeBackfiller looks up statuses in chunks of 100 parts (one request
+    each) through a cached effect. A generator is written only when every chunk
+    was answered; a refused chunk leaves it pending, instead of recording its
+    parts as unconfirmed candidates that the confirmer would look up again.
+    Parts whose window hasn't started are not looked up (they can't be on the
+    API yet) and become candidates, as upstream's lookup would leave them.
+  - CandidateConfirmer reads live candidates (validTo ahead) and stale ones
+    (validTo passed) separately. Stale reads use buckets that narrow to 1/256
+    while a backlog drains, standing in for upstream's `LIMIT 500` query
+    (`getWhere` has no LIMIT). Stale candidates are processed even when a
+    bucket holds no live ones; upstream returns early when no live candidate
+    exists chain-wide, which per bucket would skip most stale reads. Candidates
+    always carry a validTo, so none fall outside both reads.
 - A by-UID lookup reports the UIDs it could not ask about (refused, failed or timed out).
   CandidateConfirmer's cancelled-parent cascade and expiry sweep leave those for a
   later block instead of recording them as cancelled or expired, and flash-loan

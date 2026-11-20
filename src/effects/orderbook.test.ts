@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchOrdersByUidsRaw } from "./orderbook.js";
+import { fetchOrdersByUidsRaw, historyWindowProgressed } from "./orderbook.js";
+
+describe("historyWindowProgressed", () => {
+  it("caches only windows that moved, never a refused first page", () => {
+    expect(historyWindowProgressed(0, { complete: false, nextOffset: 0 })).toBe(false);
+    expect(historyWindowProgressed(3000, { complete: false, nextOffset: 3000 })).toBe(false);
+    expect(historyWindowProgressed(0, { complete: false, nextOffset: 3000 })).toBe(true);
+    expect(historyWindowProgressed(3000, { complete: true, nextOffset: 3000 })).toBe(true); // empty last page
+  });
+});
 
 const uid = (i: number) => `0x${i.toString(16).padStart(112, "0")}`;
 

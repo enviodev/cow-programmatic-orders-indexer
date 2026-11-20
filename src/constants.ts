@@ -74,15 +74,24 @@ export const ORDERBOOK_RETRY_MAX_DELAY_MS = 2_000; // cap on a single sleep
 export const ORDERBOOK_RETRY_BUDGET_MS = 4_000; // total wall-clock the retry loop may add
 
 /**
- * Request pacing per endpoint, shared by all chains (api.cow.fi allows ~100
- * requests/minute per IP per read endpoint). by_uids runs at this rate;
- * account pages are heavy (up to 3.6MB), so that lane runs at half. Override
+ * Request pacing, one budget for every endpoint and chain. api.cow.fi
+ * documents ~100 requests/minute per IP per read endpoint, but measured the
+ * limit is shared: full 100-UID by_uids requests every 1s pass, every 600ms
+ * fail while other traffic runs, and 80 by_uids + 40 account per minute drew
+ * steady 429s. So both endpoints share this rate, with headroom. Override
  * with ORDERBOOK_REQUESTS_PER_MINUTE, e.g. when ORDERBOOK_API_URL_TEMPLATE
  * points at an unthrottled in-cluster API. A request that would wait longer
  * than ORDERBOOK_PACE_MAX_WAIT_MS for its slot is refused.
  */
-export const ORDERBOOK_REQUESTS_PER_MINUTE = 80;
+export const ORDERBOOK_REQUESTS_PER_MINUTE = 90;
 export const ORDERBOOK_PACE_MAX_WAIT_MS = 4_000;
+
+/**
+ * Longest a 429 holds the lane. The API sends Retry-After: 30, but measured, a
+ * request under the rate succeeds right after a 429; honouring 30s froze the
+ * lane for most of each minute. The pacer slows down instead (see RequestPacer).
+ */
+export const ORDERBOOK_429_HOLD_MAX_MS = 5_000;
 
 /**
  * Outer wall-clock cap for a whole batched status fetch: one pacing wait plus

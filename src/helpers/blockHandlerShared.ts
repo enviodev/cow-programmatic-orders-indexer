@@ -147,12 +147,44 @@ export async function blockTimestamp(
 const bucketCounters = new Map<string, number>();
 
 export function nextHexBucket(key: string): { _gte: string; _lt: string } {
-  const n = (bucketCounters.get(key) ?? 0) % 16;
+  return hexBucket(key, 1);
+}
+
+/** The next of 16^digits buckets for `key`, cycling. */
+function hexBucket(key: string, digits: 1 | 2): { _gte: string; _lt: string } {
+  const count = 16 ** digits;
+  const n = (bucketCounters.get(key) ?? 0) % count;
   bucketCounters.set(key, n + 1);
-  const lo = "0x" + n.toString(16);
+  const lo = "0x" + n.toString(16).padStart(digits, "0");
   // Lexicographic upper bound; for the final bucket "0y" > any "0xf…".
-  const hi = n === 15 ? "0y" : "0x" + (n + 1).toString(16);
+  const hi = n === count - 1 ? "0y" : "0x" + (n + 1).toString(16).padStart(digits, "0");
   return { _gte: lo, _lt: hi };
+}
+
+/**
+ * A bucket iterator whose width follows the table. While a 1/16 bucket
+ * returns more than ADAPTIVE_BUCKET_MAX_ROWS rows (a backlog), it switches to
+ * 1/256 buckets, so each firing reads a bounded slice; it switches back once
+ * a 1/256 bucket would add up to a small 1/16 one. A quiet table keeps the
+ * coarse buckets, and so its short revisit cycle.
+ *
+ * Call `next()` for the range, then `seen(rows)` with what the read returned.
+ */
+export const ADAPTIVE_BUCKET_MAX_ROWS = 2_000;
+const bucketDigits = new Map<string, 1 | 2>();
+
+export function adaptiveHexBucket(key: string): {
+  next: () => { _gte: string; _lt: string };
+  seen: (rows: number) => void;
+} {
+  return {
+    next: () => hexBucket(`${key}:${bucketDigits.get(key) ?? 1}`, bucketDigits.get(key) ?? 1),
+    seen: (rows) => {
+      const digits = bucketDigits.get(key) ?? 1;
+      if (digits === 1 && rows > ADAPTIVE_BUCKET_MAX_ROWS) bucketDigits.set(key, 2);
+      else if (digits === 2 && rows * 16 < ADAPTIVE_BUCKET_MAX_ROWS / 2) bucketDigits.set(key, 1);
+    },
+  };
 }
 
 /**

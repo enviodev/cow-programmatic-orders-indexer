@@ -10,7 +10,7 @@ import { TWAP_ABI } from "../decoders/twap.js";
 import { STOP_LOSS_ABI } from "../decoders/stop-loss.js";
 import { CIRCLES_BACKING_ORDER_ABI } from "../decoders/circles-backing-order.js";
 import { decodeStaticInput } from "../decoders/index.js";
-import { decodedOrderFromGenerator, precomputeOrderUids, serializeDecodedParams } from "./uidPrecompute.js";
+import { decodedOrderFromGenerator, precomputedPartCount, precomputeOrderUids, serializeDecodedParams } from "./uidPrecompute.js";
 
 const OWNER = "0xd93adad902605beaded29a805d499250be43656c" as const;
 const CREATED_AT = 1791919165n;
@@ -121,6 +121,19 @@ describe("precomputeOrderUids TWAP", () => {
         possibleValidAfterTimestamp: 1791922765,
       },
     ]);
+  });
+
+  it("computes only the requested part range, identical to slicing all parts", () => {
+    const all = precomputeOrderUids(100, OWNER, decodedTwap(), CREATED_AT);
+    expect(precomputeOrderUids(100, OWNER, decodedTwap(), CREATED_AT, { from: 1, to: 100 })).toEqual(all?.slice(1));
+    expect(precomputeOrderUids(100, OWNER, decodedTwap(), CREATED_AT, { from: 100, to: 200 })).toEqual([]);
+    expect(precomputedPartCount(decodedTwap())).toBe(2);
+  });
+
+  it("keeps a single-part order in chunk 0 only", () => {
+    expect(uidsOf(precomputeOrderUids(100, OWNER, decodedStopLoss(), CREATED_AT, { from: 0, to: 100 }))).toEqual([SETTLED_UID]);
+    expect(precomputeOrderUids(100, OWNER, decodedStopLoss(), CREATED_AT, { from: 100, to: 200 })).toEqual([]);
+    expect(precomputedPartCount(decodedStopLoss())).toBe(1);
   });
 
   it("uses span for each part's expiry", () => {

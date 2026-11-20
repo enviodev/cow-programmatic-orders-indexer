@@ -119,6 +119,8 @@ export function precomputeOrderUids(
   owner: Hex,
   decodedOrder: GeneratorDecodedOrder,
   blockTimestamp: bigint,
+  /** Only parts with index in [from, to); every part when omitted. */
+  partRange?: { from: number; to: number },
 ): PrecomputedOrder[] | null {
   if (!decodedOrder.decodedParams) {
     if (DETERMINISTIC_ORDER_TYPE[decodedOrder.orderType]) {
@@ -127,16 +129,39 @@ export function precomputeOrderUids(
     return null;
   }
 
+  const single = (orders: PrecomputedOrder[]) =>
+    !partRange || (partRange.from <= 0 && partRange.to > 0) ? orders : [];
+
   switch (decodedOrder.orderType) {
     case "TWAP":
-      return precomputeTwapUids(chainId, owner, decodedOrder.decodedParams, blockTimestamp);
+      return precomputeTwapUids(chainId, owner, decodedOrder.decodedParams, blockTimestamp, partRange);
     case "StopLoss":
-      return precomputeStopLossUid(chainId, owner, decodedOrder.decodedParams);
+      return single(precomputeStopLossUid(chainId, owner, decodedOrder.decodedParams));
     case "CirclesBackingOrder":
-      return precomputeCirclesBackingOrderUid(chainId, owner, decodedOrder.decodedParams);
+      return single(precomputeCirclesBackingOrderUid(chainId, owner, decodedOrder.decodedParams));
     default:
       // PerpetualSwap, GoodAfterTime, TradeAboveThreshold — not deterministic
       return null;
+  }
+}
+
+/**
+ * How many parts precomputeOrderUids would return, without hashing any.
+ * Lets PrecomputeBackfiller split a generator into lookup chunks cheaply.
+ */
+export function precomputedPartCount(decodedOrder: GeneratorDecodedOrder): number {
+  if (!decodedOrder.decodedParams) return 0;
+  switch (decodedOrder.orderType) {
+    case "TWAP": {
+      const { n, t } = decodedOrder.decodedParams;
+      const nParts = Number(n);
+      return nParts > 0 && t > 0n && nParts <= MAX_TWAP_PRECOMPUTE_PARTS ? nParts : 0;
+    }
+    case "StopLoss":
+    case "CirclesBackingOrder":
+      return 1;
+    default:
+      return 0;
   }
 }
 
@@ -293,6 +318,7 @@ function precomputeTwapUids(
   owner: Hex,
   params: TwapDecodedParams,
   blockTimestamp: bigint,
+  partRange?: { from: number; to: number },
 ): PrecomputedOrder[] | null {
   const { sellToken, buyToken, receiver, partSellAmount, minPartLimit, t0: startTime, n, t, span, appData } = params;
   const nParts = Number(n);
@@ -315,8 +341,10 @@ function precomputeTwapUids(
     receiver === "0x0000000000000000000000000000000000000000" ? owner : receiver;
 
   const orders: PrecomputedOrder[] = [];
+  const from = Math.max(0, partRange?.from ?? 0);
+  const to = Math.min(nParts, partRange?.to ?? nParts);
 
-  for (let i = 0; i < nParts; i++) {
+  for (let i = from; i < to; i++) {
     const partIndex = BigInt(i);
     const validTo = spanSeconds === 0n
       ? Number(t0 + (partIndex + 1n) * tSeconds - 1n) // t0 + (partIndex + 1) * t - 1

@@ -1,5 +1,36 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { paced } from "./blockHandlerShared.js";
+import { ADAPTIVE_BUCKET_MAX_ROWS, adaptiveHexBucket, nextHexBucket, paced } from "./blockHandlerShared.js";
+
+describe("nextHexBucket", () => {
+  it("cycles through the 16 first-nibble ranges", () => {
+    const seen = Array.from({ length: 17 }, () => nextHexBucket("nhb"));
+    expect(seen[0]).toEqual({ _gte: "0x0", _lt: "0x1" });
+    expect(seen[15]).toEqual({ _gte: "0xf", _lt: "0y" });
+    expect(seen[16]).toEqual(seen[0]);
+  });
+});
+
+describe("adaptiveHexBucket", () => {
+  it("narrows to 1/256 buckets while a scan reads too many rows, and widens again", () => {
+    const scan = adaptiveHexBucket("ahb");
+    expect(scan.next()).toEqual({ _gte: "0x0", _lt: "0x1" });
+    scan.seen(ADAPTIVE_BUCKET_MAX_ROWS + 1);
+    expect(scan.next()).toEqual({ _gte: "0x00", _lt: "0x01" });
+    expect(scan.next()).toEqual({ _gte: "0x01", _lt: "0x02" });
+    scan.seen(ADAPTIVE_BUCKET_MAX_ROWS / 16); // a 1/16 bucket would hold ~MAX rows: stay narrow
+    expect(scan.next()).toEqual({ _gte: "0x02", _lt: "0x03" });
+    scan.seen(10);
+    expect(scan.next()).toEqual({ _gte: "0x1", _lt: "0x2" }); // coarse again, resuming its own cycle
+  });
+
+  it("covers every orderUid in the narrow cycle", () => {
+    const scan = adaptiveHexBucket("ahb2");
+    scan.seen(ADAPTIVE_BUCKET_MAX_ROWS + 1);
+    const ranges = Array.from({ length: 256 }, () => scan.next());
+    expect(ranges[255]).toEqual({ _gte: "0xff", _lt: "0y" });
+    for (let i = 1; i < 256; i++) expect(ranges[i]!._gte).toBe(ranges[i - 1]!._lt);
+  });
+});
 
 const ctx = (chainId: number, isPreload = false) => ({ chain: { id: chainId }, isPreload });
 const args = (chainId: number, isPreload = false) => ({ block: { number: 1 }, context: ctx(chainId, isPreload) });

@@ -11,6 +11,7 @@
 import { createEffect, S } from "envio";
 import { COMPOSABLE_COW_HANDLER_ADDRESSES, ORDERBOOK_API_URLS } from "../data.js";
 import {
+  ORDERBOOK_429_HOLD_MAX_MS,
   ORDERBOOK_HTTP_TIMEOUT_MS,
   ORDERBOOK_MAX_RETRIES,
   ORDERBOOK_PACE_MAX_WAIT_MS,
@@ -53,15 +54,53 @@ export class OrderbookThrottledError extends OrderbookUnavailableError {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Envio keeps every effect result in memory, cache:false ones included, and
+ * frees committed entries only under memory pressure (100k objects by
+ * default). A status lookup repeated with the same input would therefore
+ * replay its first answer, a refusal or a stale "open", for as long as the
+ * indexer stays quiet. Status effects take this bucket in their input, so a
+ * later firing asks the API again, while a handler's preload and main run
+ * (milliseconds apart) still share one call.
+ */
+export const FRESHNESS_BUCKET_MS = 5_000;
+export const freshnessBucket = (): number => Math.floor(Date.now() / FRESHNESS_BUCKET_MS);
+
+/** Thrown by a cached effect whose answer is incomplete: a thrown call is
+ *  neither cached nor memoized, so the next call asks again. */
+export class OrderbookIncompleteError extends Error {
+  constructor(what: string) {
+    super(`[COW:orderbook-incomplete] ${what}`);
+    this.name = "OrderbookIncompleteError";
+  }
+}
+
+/** True for an OrderbookIncompleteError, also when it crossed envio's effect layer. */
+export const isOrderbookIncomplete = (err: unknown): boolean =>
+  err instanceof OrderbookIncompleteError || (err as { name?: string } | null)?.name === "OrderbookIncompleteError";
+
 type OrderbookEndpoint = "ob:byUids" | "ob:account";
 
 const requestsPerMinute = Number(env("ORDERBOOK_REQUESTS_PER_MINUTE")) > 0
   ? Number(env("ORDERBOOK_REQUESTS_PER_MINUTE"))
   : ORDERBOOK_REQUESTS_PER_MINUTE;
-const PACERS: Record<OrderbookEndpoint, RequestPacer> = {
-  "ob:byUids": new RequestPacer(60_000 / requestsPerMinute, ORDERBOOK_PACE_MAX_WAIT_MS),
-  "ob:account": new RequestPacer(120_000 / requestsPerMinute, ORDERBOOK_PACE_MAX_WAIT_MS),
-};
+// One lane for every endpoint: the API's limit is per IP across endpoints
+// (see ORDERBOOK_REQUESTS_PER_MINUTE).
+const PACER = new RequestPacer(60_000 / requestsPerMinute, ORDERBOOK_PACE_MAX_WAIT_MS);
+
+/**
+ * Backlog work books only the front half of the lane (see RequestPacer), so
+ * catching up on history never crowds out live status updates. by_uids calls
+ * are classed by their `handler` tag; account reads are all backlog.
+ */
+export const BACKLOG_PACE_MAX_WAIT_MS = ORDERBOOK_PACE_MAX_WAIT_MS / 2;
+const BACKLOG_HANDLERS = new Set([
+  "PrecomputeBackfiller",
+  "CandidateConfirmer:stale",
+  "OwnerBackfill",
+]);
+const maxWaitFor = (handler?: string): number | undefined =>
+  handler !== undefined && BACKLOG_HANDLERS.has(handler) ? BACKLOG_PACE_MAX_WAIT_MS : undefined;
 
 // Refusals are routine under load, so report them as one line per minute.
 let refused: Partial<Record<OrderbookEndpoint, number>> = {};
@@ -70,7 +109,7 @@ function noteRefused(endpoint: OrderbookEndpoint): void {
   refused[endpoint] = (refused[endpoint] ?? 0) + 1;
   const now = Date.now();
   if (now - refusedReportedAt < 60_000) return;
-  log("warn", "ob:paced", { refused, requestsPerMinute });
+  log("warn", "ob:paced", { refused, requestsPerMinute: Math.round(60_000 / PACER.intervalMs) });
   refused = {};
   refusedReportedAt = now;
 }
@@ -129,11 +168,12 @@ async function fetchOrderbook(
   url: string,
   init: RequestInit | undefined,
   endpoint: OrderbookEndpoint,
+  maxWaitMs?: number,
 ): Promise<Response> {
-  const pacer = PACERS[endpoint];
+  const pacer = PACER;
   let spent = 0;
   for (let attempt = 0; ; attempt++) {
-    const wait = pacer.reserve();
+    const wait = pacer.reserve(maxWaitMs);
     if (wait === null) {
       noteRefused(endpoint);
       throw new OrderbookThrottledError(endpoint);
@@ -153,7 +193,12 @@ async function fetchOrderbook(
     const retryAfterMs =
       response.status === 429 ? parseRetryAfter(response.headers.get("retry-after")) : null;
     const backoffMs = ORDERBOOK_RETRY_BASE_MS * 2 ** attempt;
-    if (response.status === 429) pacer.block(retryAfterMs ?? backoffMs);
+    // Hold briefly and slow down rather than honour the full Retry-After (see
+    // ORDERBOOK_429_HOLD_MAX_MS); this request still fails below and is
+    // retried by a later firing.
+    if (response.status === 429) {
+      pacer.block(Math.min(retryAfterMs ?? backoffMs, ORDERBOOK_429_HOLD_MAX_MS));
+    }
 
     if (!retryable || attempt >= ORDERBOOK_MAX_RETRIES) {
       throw new OrderbookUnavailableError(response.status, endpoint);
@@ -201,7 +246,8 @@ export async function fetchAccountOrdersRaw(
     if (signingScheme) params.set("signingScheme", signingScheme);
     const url = `${apiBaseUrl}/api/v1/account/${owner}/orders?${params.toString()}`;
     try {
-      const response = await fetchOrderbook(url, undefined, "ob:account");
+      // Every account read is backlog work (owner drains, the stale-candidate fallback).
+      const response = await fetchOrderbook(url, undefined, "ob:account", BACKLOG_PACE_MAX_WAIT_MS);
       const page = (await response.json()) as OrderbookOrder[];
 
       if (sinceCreationDate !== undefined) {
@@ -270,6 +316,7 @@ export async function fetchOrdersByUidsRaw(
             body: JSON.stringify(chunk),
           },
           "ob:byUids",
+          maxWaitFor(source?.handler),
         );
         const raw = (await response.json()) as { order: OrderbookOrder }[];
         return { orders: raw.flatMap((item) => (item?.order != null ? [item.order] : [])), unanswered: [] };
@@ -306,6 +353,7 @@ export const orderbookAccountOrders = createEffect(
       pageSize: S.number,
       since: S.optional(S.number), // Unix seconds cursor — incremental delta drain
       offset: S.optional(S.number), // resume offset — bounded full-history drain
+      at: S.number, // freshness bucket, see freshnessBucket()
     }),
     output: S.string, // JSON { orders: OrderbookOrder[], complete: boolean, nextOffset: number }
     cache: false, // statuses change over time
@@ -329,6 +377,14 @@ export const orderbookAccountOrders = createEffect(
     return JSON.stringify(result);
   },
 );
+
+/** Whether a history window advanced (and so is safe to cache). */
+export function historyWindowProgressed(
+  startOffset: number,
+  result: { complete: boolean; nextOffset: number },
+): boolean {
+  return result.complete || result.nextOffset > startOffset;
+}
 
 /** Slim, pre-decoded composable-order row cached by orderbookAccountHistoryPage.
  *  Raw orders carry multi-KB signature blobs; envio holds effect-cache entries
@@ -387,6 +443,13 @@ export const orderbookAccountHistoryPage = createEffect(
       undefined,
       input.offset,
     );
+    // Keep only a window that moved. A refused or failed first page comes
+    // back as "no rows, not complete, same offset"; caching (or even
+    // memoizing) that would replay the failure on every later firing and
+    // stall the owner at this offset. Throwing stores nothing.
+    if (!historyWindowProgressed(input.offset, result)) {
+      throw new OrderbookIncompleteError(`account history ${input.owner} @${input.offset}`);
+    }
 
     const rows: HistoryPageRow[] = [];
     for (const order of result.orders) {
@@ -434,7 +497,7 @@ export const orderbookOrdersByUids = createEffect(
     name: "orderbookOrdersByUids",
     // handler is a log tag only. It is constant per call site, so preload/main
     // dedupe still works, and cache:false means no cached entries to invalidate.
-    input: S.schema({ uidsJson: S.string, handler: S.string }),
+    input: S.schema({ uidsJson: S.string, handler: S.string, at: S.number }), // at: see freshnessBucket()
     output: S.string, // JSON OrdersByUidsResult
     cache: false, // statuses change over time; terminal results are cached in OrderUidCache
     // Loose on purpose: the request pacer enforces api.cow.fi's limit

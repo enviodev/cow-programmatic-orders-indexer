@@ -16,7 +16,7 @@ import { withTimeout } from "../helpers/withTimeout.js";
 import { bumpGeneratorsUpdatedAt } from "../helpers/updatedAtBlock.js";
 import { refreshTwapExecutionState } from "../helpers/executedAmounts.js";
 import { log } from "../helpers/logger.js";
-import { blockHandlerInterval, blockTimestamp, isTest, paced, nextHexBucket, pollerBlockFilter, targetInterval } from "../helpers/blockHandlerShared.js";
+import { adaptiveHexBucket, blockTimestamp, isTest, paced, nextHexBucket, pollerBlockFilter, targetInterval } from "../helpers/blockHandlerShared.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type CandidateRow = any;
@@ -87,22 +87,33 @@ if (!isTest) {
       const chainId = context.chain.id;
       const currentTimestamp = await blockTimestamp(context, block);
 
-      // Bounded scan: one orderUid-nibble bucket of candidates per firing
-      // (~1/16 of the table). Parent generators resolve via batched .get —
-      // no all-cancelled-generators table scan.
-      const bucket = nextHexBucket(`candconf:${chainId}`);
-      const candidates = await context.CandidateDiscreteOrder.getWhere({
-        orderUid: bucket,
+      // Bounded scans. Live candidates (validTo ahead) come from one
+      // orderUid-nibble bucket per firing (~1/16 of them). Stale ones (validTo
+      // passed) are read on their own: after a deploy they can number in the
+      // hundreds of thousands, so their buckets narrow to 1/256 while a
+      // backlog drains (adaptiveHexBucket). Upstream reads the stale set with
+      // a LIMIT 500 query; envio's getWhere has no LIMIT.
+      const live = await context.CandidateDiscreteOrder.getWhere({
+        orderUid: nextHexBucket(`candconf:${chainId}`),
+        validTo: { _gt: currentTimestamp },
       });
+      const staleScan = adaptiveHexBucket(`candstale:${chainId}`);
+      const staleRead = await context.CandidateDiscreteOrder.getWhere({
+        orderUid: staleScan.next(),
+        validTo: { _lte: currentTimestamp },
+      });
+      staleScan.seen(staleRead.length);
+      const candidates: CandidateRow[] = [...live, ...staleRead];
       if (candidates.length === 0) return;
 
+      // Parent generators resolve via batched .get, once per generator — no
+      // all-cancelled-generators table scan.
+      const generatorIds = [...new Set(candidates.map((c: CandidateRow) => c.conditionalOrderGenerator_id as string))];
       const generators = await Promise.all(
-        candidates.map((c: CandidateRow) =>
-          context.ConditionalOrderGenerator.get(c.conditionalOrderGenerator_id),
-        ),
+        generatorIds.map((id) => context.ConditionalOrderGenerator.get(id)),
       );
       const genById = new Map<string, unknown>();
-      candidates.forEach((c: CandidateRow, i: number) => genById.set(c.conditionalOrderGenerator_id, generators[i]));
+      generatorIds.forEach((id, i) => genById.set(id, generators[i]));
 
       // Parent-cancelled cascade: candidates whose parent generator flipped to
       // Cancelled never hit the orderbook, so skip the API and promote them
@@ -154,20 +165,21 @@ if (!isTest) {
         }
       }
 
-      // Unconfirmed candidates in this bucket: skip TWAP parts whose validity
-      // window hasn't started and already-expired candidates (stale path below).
+      // Unconfirmed live candidates: skip TWAP parts whose validity window
+      // hasn't started. Expired candidates take the stale path below, which
+      // runs whether or not this bucket holds live ones (upstream returns
+      // early when no live candidate exists chain-wide, which rarely happens
+      // with any TWAP running; per bucket it would skip most stale reads).
       const orphanIds = new Set(orphanCandidates.map((c: CandidateRow) => c.id));
-      const unconfirmed = candidates.filter(
+      const unconfirmed = live.filter(
         (c: CandidateRow) =>
           !orphanIds.has(c.id) &&
-          (c.possibleValidAfterTimestamp == null || c.possibleValidAfterTimestamp <= currentTimestamp) &&
-          (c.validTo == null || c.validTo > currentTimestamp),
+          (c.possibleValidAfterTimestamp == null || c.possibleValidAfterTimestamp <= currentTimestamp),
       );
 
-      if (unconfirmed.length === 0) return;
-
-      const uids = unconfirmed.map((c: CandidateRow) => c.orderUid);
-      const statuses = await fetchOrderStatusByUids(context, uids, "CandidateConfirmer");
+      const statuses = unconfirmed.length > 0
+        ? await fetchOrderStatusByUids(context, unconfirmed.map((c: CandidateRow) => c.orderUid), "CandidateConfirmer")
+        : new Map<string, never>();
 
       let confirmed = 0;
       const confirmedGeneratorIds: string[] = [];
@@ -192,16 +204,15 @@ if (!isTest) {
 
       // Promote expired candidates — a final API check so submitted-but-expired
       // orders land in DiscreteOrder rather than disappearing silently.
-      const staleAll = candidates.filter(
-        (c: CandidateRow) =>
-          !orphanIds.has(c.id) && c.validTo != null && c.validTo <= currentTimestamp,
-      );
+      const staleAll = staleRead.filter((c: CandidateRow) => !orphanIds.has(c.id));
       const staleBatch = staleAll.slice(0, 500);
       let stale: CandidateRow[] = [];
 
       if (staleBatch.length > 0) {
+        // Backlog priority: these parts' windows are over, so a later block
+        // costs nothing, while live checks keep the rest of the lane.
         const staleStatuses = await fetchOrderStatusByUids(
-          context, staleBatch.map((c: CandidateRow) => c.orderUid), "CandidateConfirmer",
+          context, staleBatch.map((c: CandidateRow) => c.orderUid), "CandidateConfirmer:stale",
         );
         // Only candidates the API actually answered for are finalized; the
         // rest would be wrongly promoted as expired, so they wait a block.

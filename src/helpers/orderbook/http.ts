@@ -6,9 +6,11 @@
 
 import { type Hex } from "viem";
 import {
+  freshnessBucket,
   orderbookAccountHistoryPage,
   orderbookAccountOrders,
   orderbookOrdersByUids,
+  isOrderbookIncomplete,
   OrderbookUnavailableError,
   type HistoryPageRow,
   type OrdersByUidsResult,
@@ -30,13 +32,19 @@ export async function fetchAccountHistoryPage(
   maxPages: number,
   pageSize = PAGE_LIMIT,
 ): Promise<{ rows: HistoryPageRow[]; complete: boolean; nextOffset: number }> {
-  const json = await context.effect(orderbookAccountHistoryPage, {
-    owner,
-    maxPages,
-    pageSize,
-    offset: startOffset,
-  });
-  return JSON.parse(json) as { rows: HistoryPageRow[]; complete: boolean; nextOffset: number };
+  try {
+    const json = await context.effect(orderbookAccountHistoryPage, {
+      owner,
+      maxPages,
+      pageSize,
+      offset: startOffset,
+    });
+    return JSON.parse(json) as { rows: HistoryPageRow[]; complete: boolean; nextOffset: number };
+  } catch (err) {
+    // The window made no progress (refused or failed): resume here next time.
+    if (isOrderbookIncomplete(err)) return { rows: [], complete: false, nextOffset: startOffset };
+    throw err;
+  }
 }
 
 /** Fetch orders for an owner with pagination. maxPages limits how many pages are
@@ -59,6 +67,7 @@ export async function fetchAccountOrders(
     pageSize,
     since: sinceCreationDate,
     offset: startOffset,
+    at: freshnessBucket(),
   });
   return JSON.parse(json) as { orders: OrderbookOrder[]; complete: boolean; nextOffset: number };
 }
@@ -74,6 +83,7 @@ export async function fetchOrdersByUids(
   const json = await context.effect(orderbookOrdersByUids, {
     uidsJson: JSON.stringify(uids),
     handler,
+    at: freshnessBucket(),
   });
   return JSON.parse(json) as OrdersByUidsResult;
 }
