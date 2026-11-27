@@ -17,6 +17,8 @@ import { isHex, type Hex } from "viem";
 import { computeOrderUid, type GPv2OrderData, KIND_SELL, KIND_BUY, BALANCE_ERC20 } from "./orderUid.js";
 import { fetchOrderStatusByUids } from "./orderbook/client.js";
 import { refreshTwapExecutionState } from "./executedAmounts.js";
+import { endStatus } from "./endStatus.js";
+import { getBlockTimestamp } from "../effects/rpc.js";
 import { toDiscreteStatus, type OrderStatusInfo } from "./orderbook/types.js";
 import { type OrderType, DETERMINISTIC_ORDER_TYPE } from "../utils/order-types.js";
 import { decodeStaticInput, type DecodedOrder } from "../decoders/index.js";
@@ -105,6 +107,48 @@ export function decodedOrderFromGenerator(
     };
   }
   return decoded;
+}
+
+/** Creation timestamp of a generator: its transaction row, else a header read. */
+export async function generatorCreationTimestamp(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  context: any,
+  gen: { id: string; txHash: string },
+): Promise<bigint | null> {
+  const tx = await context.Transaction.get(gen.txHash);
+  if (tx?.blockTimestamp != null) return BigInt(tx.blockTimestamp);
+  const ts = await context.effect(getBlockTimestamp, { blockNumber: Number(gen.id.split("_")[0]) });
+  return ts == null ? null : BigInt(ts);
+}
+
+/**
+ * A TWAP's schedule: how many parts it plans and when the last one stops
+ * being valid. Read from staticInput rather than from part rows, because
+ * parts that were never placed (e.g. after a removal) leave no row.
+ */
+export async function twapPlan(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  context: any,
+  gen: { id: string; txHash: string; orderType: string; staticInput: string; decodedParams?: unknown },
+): Promise<{ parts: number; endTs: number } | null> {
+  if (gen.orderType !== "TWAP" || !isHex(gen.staticInput)) return null;
+  let decoded: DecodedOrder | null;
+  try {
+    decoded = decodeStaticInput("TWAP", gen.staticInput);
+  } catch {
+    return null;
+  }
+  if (decoded?.orderType !== "TWAP") return null;
+  const { t0: start, n, t, span } = decoded.decodedParams;
+  if (n <= 0n || t <= 0n) return null;
+  let t0 = start;
+  if (t0 === 0n) {
+    const created = await generatorCreationTimestamp(context, gen);
+    if (created == null) return null;
+    t0 = created;
+  }
+  const endTs = span === 0n ? t0 + n * t - 1n : t0 + (n - 1n) * t + span - 1n;
+  return { parts: Number(n), endTs: Number(endTs) };
 }
 
 // ─── Public API ──────────────────────────────────────────────────────────────
@@ -268,15 +312,22 @@ export async function precomputeAndDiscover(
 
   if (allTerminal) {
     if (generator) {
+      // Decided from chain state, not from whichever poller saw it first, so
+      // this also overrides an earlier Cancelled/Completed from a poller.
+      const status = await endStatus(context, generator, {
+        endTs: Math.max(...precomputed.map((o) => o.validTo)),
+        fullyFilled: precomputed.every((o) => statuses.get(o.orderUid)?.status === "fulfilled"),
+      });
       context.ConditionalOrderGenerator.set({
         ...generator,
-        status: "Completed",
+        status,
         allCandidatesKnown: true,
-        lastPollResult: "precompute:allTerminal",
+        lastPollResult: status === "Cancelled" ? "precompute:removedBeforeEnd" : "precompute:allTerminal",
+        nextCheckBlock: status === "Cancelled" ? undefined : generator.nextCheckBlock,
         updatedAtBlock: blockNumber,
       });
+      log("info", "precompute:allTerminal", { count: precomputed.length, generatorId, status });
     }
-    log("info", "precompute:allTerminal", { count: precomputed.length, generatorId });
     return true;
   }
 

@@ -30,7 +30,7 @@ import {
   decodeValidToFromOrderUid,
   detectFlashLoanOrderType,
 } from "../decoders/flash-loan-order.js";
-import { hypersyncBlockLogs, hypersyncBlockTimestamp } from "../helpers/hypersync.js";
+import { hypersyncBlockLogs, hypersyncBlockTimestamp, hypersyncHeight } from "../helpers/hypersync.js";
 
 // ─── Per-chain viem clients (lazy-initialized) ─────────────────────────────
 
@@ -161,6 +161,96 @@ export const checkOrdersActive = createEffect(
 
     return JSON.stringify(output);
   },
+);
+
+// ─── Authorised at end (archive singleOrders) ───────────────────────────────
+// Decides how a deterministic generator ended: was it still authorised in
+// ComposableCoW when its last part expired? Removed before then means the
+// owner cancelled it; removed after means it ran its course and the removal
+// was cleanup. Upstream decides by which of two pollers sees it first, which
+// labels some cancelled TWAPs Completed (and the reverse on a fresh sync).
+//
+// Cost: one latest read; only a removed order needs the archive read at its
+// end block, found from HyperSync headers. The answer is final, so it is
+// cached. Failures throw (not cached, not memoized).
+
+/** Last block whose timestamp is <= ts. Interpolation search on HyperSync
+ *  headers, falling back to bisection when a guess doesn't halve the range. */
+async function blockAtOrBefore(chainId: number, ts: number, head: number, headTs: number): Promise<number> {
+  const tsOf = async (n: number): Promise<number> => {
+    const t = await hypersyncBlockTimestamp(chainId, n);
+    if (t == null) throw new Error(`blockAtOrBefore: no header for block ${n} on chain ${chainId}`);
+    return t;
+  };
+  if (ts >= headTs) return head;
+  let lo = 0;
+  let loTs = await tsOf(0);
+  if (ts < loTs) throw new Error(`blockAtOrBefore: ${ts} predates chain ${chainId}`);
+  let hi = head;
+  let hiTs = headTs; // invariant: loTs <= ts < hiTs
+  let bisect = false;
+  for (let i = 0; i < 64 && hi - lo > 1; i++) {
+    const width = hi - lo;
+    let mid = bisect || hiTs === loTs
+      ? lo + Math.floor(width / 2)
+      : lo + Math.floor(((ts - loTs) * width) / (hiTs - loTs));
+    mid = Math.min(hi - 1, Math.max(lo + 1, mid));
+    const midTs = await tsOf(mid);
+    if (midTs <= ts) { lo = mid; loTs = midTs; } else { hi = mid; hiTs = midTs; }
+    bisect = hi - lo > width / 2;
+  }
+  return lo;
+}
+
+/** Was (owner, hash) authorised in ComposableCoW at the last block at or
+ *  before endTs? Throws when it can't tell. */
+export async function wasAuthorisedAt(chainId: number, owner: string, hash: string, endTs: number): Promise<boolean> {
+  const client = getClient(chainId);
+  if (!client) throw new Error(`authorisedAtEnd: no RPC client for chain ${chainId}`);
+  const address = COMPOSABLE_COW_ADDRESS_BY_CHAIN_ID[chainId];
+  if (!address) throw new Error(`authorisedAtEnd: no ComposableCoW on chain ${chainId}`);
+  const read = (blockNumber?: bigint) =>
+    withTimeout(
+      client.readContract({
+        address,
+        abi: SINGLE_ORDERS_ABI,
+        functionName: "singleOrders",
+        args: [owner as Hex, hash as Hex],
+        ...(blockNumber === undefined ? {} : { blockNumber }),
+      }),
+      BLOCK_HANDLER_RPC_TIMEOUT_MS,
+      "authorisedAtEnd:singleOrders",
+    );
+
+  // remove() cannot be undone short of re-creating the same order, so
+  // authorised now means authorised at the end.
+  if (await read()) return true;
+
+  // HyperSync's height can name a block whose header isn't served yet.
+  const head = (await hypersyncHeight(chainId)) - 1;
+  const headTs = await hypersyncBlockTimestamp(chainId, head);
+  if (headTs == null) throw new Error(`authorisedAtEnd: no header for head ${head}`);
+  // Not ended yet and already removed: cancelled.
+  if (endTs >= headTs) return false;
+
+  const endBlock = await blockAtOrBefore(chainId, endTs, head, headTs);
+  return await read(BigInt(endBlock));
+}
+
+export const authorisedAtEnd = createEffect(
+  {
+    name: "authorisedAtEnd",
+    input: S.schema({
+      owner: S.string,
+      hash: S.string,
+      // Unix seconds the order's last part stops being valid.
+      endTs: S.number,
+    }),
+    output: S.boolean,
+    cache: true,
+    rateLimit: { calls: 10, per: "second" as const },
+  },
+  ({ input, context }) => wasAuthorisedAt(context.chain.id, input.owner, input.hash, input.endTs),
 );
 
 // ─── getTradeableOrderWithSignature poll (multicall) ────────────────────────

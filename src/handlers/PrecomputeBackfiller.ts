@@ -22,6 +22,7 @@ import { indexer } from "envio";
 import type { Hex } from "viem";
 import {
   decodedOrderFromGenerator,
+  generatorCreationTimestamp,
   precomputeAndDiscover,
   precomputedPartCount,
 } from "../helpers/uidPrecompute.js";
@@ -30,7 +31,6 @@ import {
   precomputeChunkStatuses,
   type PrecomputeChunkResult,
 } from "../effects/precomputeStatuses.js";
-import { getBlockTimestamp } from "../effects/rpc.js";
 import { isOrderbookIncomplete } from "../effects/orderbook.js";
 import { isTest, paced, nextHexBucket, pollerBlockFilter, resolveCap, targetInterval } from "../helpers/blockHandlerShared.js";
 import { toBigIntOrNull, type OrderStatusInfo } from "../helpers/orderbook/types.js";
@@ -45,18 +45,6 @@ const MAX_CHUNKS_PER_FIRING = 50;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type GeneratorRow = any;
-
-/** Creation timestamp of a generator: its transaction row, else a header read. */
-async function creationTimestamp(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  context: any,
-  gen: GeneratorRow,
-): Promise<bigint | null> {
-  const tx = await context.Transaction.get(gen.txHash);
-  if (tx?.blockTimestamp != null) return BigInt(tx.blockTimestamp);
-  const ts = await context.effect(getBlockTimestamp, { blockNumber: Number(gen.id.split("_")[0]) });
-  return ts == null ? null : BigInt(ts);
-}
 
 if (!isTest) {
   indexer.onBlock(
@@ -97,7 +85,7 @@ if (!isTest) {
       const prepared: { gen: GeneratorRow; creationTs: bigint; chunks: number }[] = [];
       let chunkCount = 0;
       for (const gen of batch) {
-        const creationTs = await creationTimestamp(context, gen);
+        const creationTs = await generatorCreationTimestamp(context, gen);
         if (creationTs == null) continue; // header unavailable: retry next firing
         const decoded = decodedOrderFromGenerator(gen, creationTs);
         const chunks = Math.ceil(precomputedPartCount(decoded) / PRECOMPUTE_CHUNK_SIZE);

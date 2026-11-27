@@ -1,3 +1,5 @@
+import { endStatus, generatorEnd, type EndStatus } from "./endStatus.js";
+
 /**
  * TWAP parent execution totals — ported from the upstream ponder indexer's
  * helpers/executedAmounts.ts (upstream aggregates with one SQL GROUP BY; envio
@@ -42,7 +44,7 @@ function sumField(rows: { [k: string]: unknown }[], field: string): string {
  *  Also owns the TWAP lifecycle (upstream ac3353d): a parent whose parts are
  *  all known and none open flips to Completed; orderbook reorg reconciliation
  *  can reopen a previously terminal part, which flips it back to Active.
- *  Returns the generator ids completed by this call. */
+ *  Returns the generator ids that ended (Completed or Cancelled) in this call. */
 export async function refreshTwapExecutionState(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   context: any,
@@ -83,11 +85,22 @@ export async function refreshTwapExecutionState(
     const isReopened =
       generator.status === "Completed" && (openPartCount > 0 || hasCandidates);
 
+    // An ended TWAP is Cancelled if it was removed before its last part
+    // expired without filling in full (see endStatus).
+    let ended: EndStatus | undefined;
+    if (isComplete) {
+      const end = await generatorEnd(context, generator, parts);
+      ended = end ? await endStatus(context, generator, end) : "Completed";
+    }
+
     context.ConditionalOrderGenerator.set({
       ...generator,
       additionalData: totals,
-      ...(isComplete
+      ...(ended === "Completed"
         ? { status: "Completed", lastPollResult: "executionState:allTerminal", updatedAtBlock: blockNumber }
+        : {}),
+      ...(ended === "Cancelled"
+        ? { status: "Cancelled", lastPollResult: "executionState:removedBeforeEnd", nextCheckBlock: undefined, updatedAtBlock: blockNumber }
         : {}),
       ...(isReopened
         ? { status: "Active", lastPollResult: "executionState:reopened", updatedAtBlock: blockNumber }

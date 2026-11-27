@@ -10,7 +10,7 @@ import { TWAP_ABI } from "../decoders/twap.js";
 import { STOP_LOSS_ABI } from "../decoders/stop-loss.js";
 import { CIRCLES_BACKING_ORDER_ABI } from "../decoders/circles-backing-order.js";
 import { decodeStaticInput } from "../decoders/index.js";
-import { decodedOrderFromGenerator, precomputedPartCount, precomputeOrderUids, serializeDecodedParams } from "./uidPrecompute.js";
+import { decodedOrderFromGenerator, precomputedPartCount, precomputeOrderUids, serializeDecodedParams, twapPlan } from "./uidPrecompute.js";
 
 const OWNER = "0xd93adad902605beaded29a805d499250be43656c" as const;
 const CREATED_AT = 1791919165n;
@@ -263,5 +263,27 @@ describe("decodedOrderFromGenerator (deferred precompute)", () => {
   it("skips rows whose staticInput no longer decodes", () => {
     const gen = { orderType: "StopLoss", staticInput: "0xdeadbeef", decodedParams: { sellToken: "0x" } };
     expect(decodedOrderFromGenerator(gen, CREATED_AT).decodedParams).toBeNull();
+  });
+});
+
+describe("twapPlan (end-status check)", () => {
+  // t0 = 0 resolves to the creating transaction's timestamp.
+  const context = { Transaction: { get: async () => ({ blockTimestamp: CREATED_AT }) } };
+  const gen = (staticInput: string) => ({ id: "1", txHash: "0x", orderType: "TWAP", staticInput });
+
+  it.each([
+    [CREATED_AT, 0n],
+    [0n, 0n],
+    [CREATED_AT, 600n],
+  ])("ends at the last part's validTo (t0=%s, span=%s)", async (t0, span) => {
+    const parts = precomputeOrderUids(100, OWNER, decodedTwap(t0, span), CREATED_AT)!;
+    await expect(twapPlan(context, gen(twapStaticInput(t0, span)))).resolves.toEqual({
+      parts: 2,
+      endTs: parts[parts.length - 1]!.validTo,
+    });
+  });
+
+  it("is null for other order types", async () => {
+    await expect(twapPlan(context, { ...gen(stopLossStaticInput()), orderType: "StopLoss" })).resolves.toBeNull();
   });
 });

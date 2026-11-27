@@ -6,8 +6,10 @@
  * on a DETERMINISTIC_CANCEL_SWEEP_INTERVAL cadence. A `false` result means the
  * owner called remove() on-chain → flip to Cancelled, which lets the
  * CandidateConfirmer/OrderStatusTracker parent-cancelled cascade reconcile the
- * child rows on the next block. Ported from the upstream ponder indexer's
- * cancellationWatcher.ts (supersedes this repo's old RemovalPoller).
+ * child rows on the next block. A removal after the order's last part
+ * expired is not a cancellation (helpers/endStatus.ts). Ported from the
+ * upstream ponder indexer's cancellationWatcher.ts (supersedes this repo's
+ * old RemovalPoller).
  */
 
 import { indexer } from "envio";
@@ -18,6 +20,7 @@ import {
 } from "../constants.js";
 import { checkOrdersActive } from "../effects/rpc.js";
 import { log } from "../helpers/logger.js";
+import { checkEndStatus, generatorEnd } from "../helpers/endStatus.js";
 import { blockHandlerInterval, isTest, paced, pollerBlockFilter, resolveCap } from "../helpers/blockHandlerShared.js";
 
 if (!isTest) {
@@ -86,6 +89,25 @@ if (!isTest) {
         }
 
         if (!result.active) {
+          // Removed. Cancelled only if that happened before it ended without
+          // filling in full; a removal after the end is cleanup, and the
+          // completion path will mark it Completed.
+          const end = await generatorEnd(context, gen);
+          const ending = end ? await checkEndStatus(context, gen, end) : "Cancelled";
+          if (ending === null) {
+            errorCount++;
+            continue; // check failed: retry next sweep
+          }
+          if (ending === "Completed") {
+            context.ConditionalOrderGenerator.set({
+              ...gen,
+              lastCheckBlock: currentBlock,
+              lastPollResult: "sweep:removedAfterEnd",
+              nextCheckBlock: undefined,
+            });
+            stillActiveCount++;
+            continue;
+          }
           context.ConditionalOrderGenerator.set({
             ...gen,
             status: "Cancelled",
