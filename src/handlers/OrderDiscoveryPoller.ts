@@ -90,9 +90,15 @@ if (!isTest) {
 
       // Upstream: WHERE ... AND (nextCheckBlock <= cur OR nextCheckTimestamp <= ts).
       // getWhere is AND-only, so run the two branches separately and merge.
+      // Skip generators still waiting for PrecomputeBackfiller. Upstream
+      // precomputes inline, so its poller never sees a deterministic order
+      // before its parts are known. Polling one here raced the end-status
+      // check: a TWAP removed after it finished read SingleOrderNotAuthed and
+      // was marked Cancelled for good.
       const base = {
         status: { _eq: "Active" as const },
         allCandidatesKnown: { _eq: false },
+        precomputePending: { _eq: false },
       };
       const [byBlock, byEpoch] = await Promise.all([
         context.ConditionalOrderGenerator.getWhere({
