@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "effect": "^3.19.19",
-    "envio": "3.14.1-resolvers.2",
+    "envio": "3.17.1-resolvers.4",
     "rescript-schema": "9.5.1",
     "viem": "^2.47.0"
   },
