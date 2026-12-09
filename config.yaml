@@ -6,7 +6,7 @@ disable_default_cross_chain: true # recommended; default in HyperIndex v4
 resolvers: src/resolvers
 description: CoW Protocol Programmatic Orders Indexer — Composable CoW generators, discrete-order lifecycle, COWShed ownership, and Aave flash-loan orders
 # Addresses and start blocks mirror src/chains/*.ts (which mirror the upstream
-# ponder indexer's chain registry). All 11 defined chains are active (upstream e3f3d63).
+# ponder indexer's chain registry). All 12 defined chains are active (upstream e3f3d63, plus Robinhood from v0.4.7).
 # Contracts carry no per-contract start_block: each chain's start_block is the
 # earliest deployment on that chain, and HyperSync's address-filtered stream makes
 # scanning from there for every contract effectively free (no events exist before
@@ -185,6 +185,17 @@ chains:
           - "0x312f92fe5f1710408b20d52a374fa29e099cfa86" # legacy
       - name: GPv2Settlement
         address: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
+
+  - id: 4663 # Robinhood Chain
+    start_block: 94383853
+    contracts:
+      - name: ComposableCoW
+        address: "0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74"
+      - name: COWShedFactory
+        # cowprotocol/deployments deployments/4663/main/cowShed.*.json
+        address:
+          - "0x221c28ec177cf7da6f837dfd0052ba8f265fb4ca" # COWShedForComposableCoW factory with executeOwnHooks
+          - "0x0a654985c5856ab562237286f36d55c0ff637213" # factory for COWShed
 
   - id: 11155111 # Sepolia
     start_block: 5072748

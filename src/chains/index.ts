@@ -9,17 +9,18 @@ import { linea } from "./linea.js";
 import { mainnet } from "./mainnet.js";
 import { plasma } from "./plasma.js";
 import { polygon } from "./polygon.js";
+import { robinhood } from "./robinhood.js";
 import { sepolia } from "./sepolia.js";
 
 export { type ChainConfig, type FlashLoanProvider } from "./types.js";
-export { arbitrum, avalanche, base, bnb, gnosis, ink, linea, mainnet, plasma, polygon, sepolia };
+export { arbitrum, avalanche, base, bnb, gnosis, ink, linea, mainnet, plasma, polygon, robinhood, sepolia };
 
 /**
  * ALL_DEFINED_CHAINS — every chain configured with a full ChainConfig.
  * Mirrors the upstream ponder indexer's registry at e3f3d63+.
  */
 export const ALL_DEFINED_CHAINS: ChainConfig[] = [
-  arbitrum, avalanche, base, bnb, gnosis, ink, linea, mainnet, plasma, polygon, sepolia,
+  arbitrum, avalanche, base, bnb, gnosis, ink, linea, mainnet, plasma, polygon, robinhood, sepolia,
 ];
 
 /**

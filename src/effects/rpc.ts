@@ -44,11 +44,22 @@ const plasma = defineChain({
   contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
 });
 
+// Robinhood Chain (Arbitrum Orbit) — viem only exports it from 2.55.0.
+// multicall3 verified on-chain at the canonical address (2026-12-09).
+const robinhood = defineChain({
+  id: 4663,
+  name: "Robinhood Chain",
+  nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+  rpcUrls: { default: { http: [] } },
+  contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
+});
+
 const CHAINS: Record<number, Chain> = {
   1: mainnet,
   56: bsc,
   100: gnosis,
   137: polygon,
+  4663: robinhood,
   8453: base,
   9745: plasma,
   42161: arbitrum,

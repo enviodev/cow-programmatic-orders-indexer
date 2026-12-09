@@ -33,7 +33,7 @@ const OURS = process.env.OURS_URL ?? "http://localhost:8080/v1/graphql";
 const OURS_HEADERS = process.env.OURS_ADMIN_SECRET
   ? { "x-hasura-admin-secret": process.env.OURS_ADMIN_SECRET }
   : {};
-const CHAINS = (process.env.CHAINS ?? "1,56,100,137,8453,9745,42161,43114,57073,59144,11155111")
+const CHAINS = (process.env.CHAINS ?? "1,56,100,137,8453,9745,42161,43114,57073,59144,4663,11155111")
   .split(",").map(Number);
 const MAX_ROWS = Number(process.env.MAX_ROWS ?? 50_000);
 const DETERMINISTIC = new Set(["TWAP", "StopLoss", "CirclesBackingOrder"]);
